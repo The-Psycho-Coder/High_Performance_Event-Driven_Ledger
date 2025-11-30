@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+option csharp_namespace = "Ledger.Engine.Grpc";
+
+package ledger;
+
+// The ledger payment service definition.
+service LedgerPayment {
+  // Submits a transaction for processing
+  rpc SubmitTransaction (TransactionRequest) returns (TransactionResponse);
+  
+  // Gets the current balance of an account
+  rpc GetBalance (BalanceRequest) returns (BalanceResponse);
+}
+
+// The request message containing transaction details
+message TransactionRequest {
+  string transaction_id = 1;  // Idempotency key - must be unique
+  string from_account = 2;   // Source account ID
+  string to_account = 3;     // Destination account ID
+  double amount = 4;          // Amount to transfer (must be positive)
+}
+
+// The response message containing transaction result
+message TransactionResponse {
+  bool success = 1;           // Whether the transaction was successful
+  string message = 2;         // Human-readable message
+  string transaction_id = 3; // Echo of the transaction ID
+}
+
+// Request to get account balance
+message BalanceRequest {
+  string account_id = 1;      // Account ID to query
+}
+
+// Response containing account balance
+message BalanceResponse {
+  bool success = 1;           // Whether the query was successful
+  string account_id = 2;      // Account ID
+  double balance = 3;         // Current balance
+  string message = 4;         // Error message if success is false
+}
+
