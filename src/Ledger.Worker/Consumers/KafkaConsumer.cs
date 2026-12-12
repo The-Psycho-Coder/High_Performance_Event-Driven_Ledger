@@ -1,132 +1,75 @@
-using Confluent.Kafka;
-using Ledger.Core.Events;
-using Ledger.Worker.Data;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using Confluent.Kafka;
+using Confluent.Kafka.Admin;
+using Ledger.Core.Events;
+using Ledger.Persistence;
 
 namespace Ledger.Worker.Consumers;
 
-/// <summary>
-/// Kafka consumer that reads transaction events and reconciles them to SQL Server.
-/// This is the cold path - ensures eventual consistency.
-/// </summary>
-public class ReconciliationWorker : BackgroundService
+public sealed class ReconciliationWorker : BackgroundService
 {
-    private readonly IConsumer<Null, string> _consumer;
-    private readonly ILedgerDbContext _dbContext;
+    private readonly IConsumer<string, string> _consumer;
+    private readonly ILedgerStore _ledgerStore;
     private readonly ILogger<ReconciliationWorker> _logger;
+    private readonly string _bootstrapServers;
     private readonly string _topic;
-    private readonly JsonSerializerOptions _jsonOptions;
 
     public ReconciliationWorker(
         IConfiguration configuration,
-        ILedgerDbContext dbContext,
+        ILedgerStore ledgerStore,
         ILogger<ReconciliationWorker> logger)
     {
-        _dbContext = dbContext;
+        _ledgerStore = ledgerStore;
         _logger = logger;
-        _topic = configuration["Kafka:Topic"] ?? "transactions-topic";
+        _bootstrapServers = configuration["Kafka:BootstrapServers"] ?? "localhost:9092";
+        _topic = configuration["Kafka:Topic"] ?? "ledger.transactions";
 
-        var consumerConfig = new ConsumerConfig
+        _consumer = new ConsumerBuilder<string, string>(new ConsumerConfig
         {
-            BootstrapServers = configuration["Kafka:BootstrapServers"] ?? "localhost:9092",
-            GroupId = configuration["Kafka:ConsumerGroup"] ?? "ledger-sql-syncer",
+            BootstrapServers = _bootstrapServers,
+            GroupId = configuration["Kafka:ConsumerGroup"] ?? "ledger-balance-projections",
             AutoOffsetReset = AutoOffsetReset.Earliest,
-            EnableAutoCommit = false,  // Manual commit after SQL save ensures zero data loss
-            EnablePartitionEof = true,
+            EnableAutoCommit = false,
+            EnableAutoOffsetStore = false,
             AllowAutoCreateTopics = true
-        };
-
-        _consumer = new ConsumerBuilder<Null, string>(consumerConfig)
-            .SetErrorHandler((_, e) => logger.LogError("Kafka error: {Error}", e))
-            .SetLogHandler((_, m) => logger.LogDebug("Kafka log: {Message}", m.Message))
+        })
+            .SetErrorHandler((_, error) => logger.LogError("Kafka consumer error: {Error}", error))
             .Build();
-
-        _jsonOptions = new JsonSerializerOptions
-        {
-            PropertyNameCaseInsensitive = true,
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-        };
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("Starting reconciliation worker. Subscribing to topic: {Topic}", _topic);
+        await EnsureTopicExistsAsync(stoppingToken);
         _consumer.Subscribe(_topic);
+        _logger.LogInformation("Projector subscribed to Kafka topic {Topic}.", _topic);
 
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
+                ConsumeResult<string, string>? result;
                 try
                 {
-                    // Consume message from Kafka with timeout
-                    var consumeResult = _consumer.Consume(stoppingToken);
-
-                    if (consumeResult.IsPartitionEOF)
-                    {
-                        _logger.LogDebug("Reached end of partition {Partition}", consumeResult.Partition);
-                        continue;
-                    }
-
-                    _logger.LogDebug(
-                        "Received message from topic {Topic}, partition {Partition}, offset {Offset}",
-                        consumeResult.Topic,
-                        consumeResult.Partition,
-                        consumeResult.Offset);
-
-                    // Deserialize transaction event
-                    TransactionCreatedEvent? transactionEvent;
-                    try
-                    {
-                        transactionEvent = JsonSerializer.Deserialize<TransactionCreatedEvent>(
-                            consumeResult.Message.Value,
-                            _jsonOptions);
-
-                        if (transactionEvent == null)
-                        {
-                            _logger.LogWarning("Failed to deserialize message. Value: {Value}", consumeResult.Message.Value);
-                            // Commit offset to skip invalid message
-                            _consumer.Commit(consumeResult);
-                            continue;
-                        }
-                    }
-                    catch (JsonException ex)
-                    {
-                        _logger.LogError(ex, "JSON deserialization error. Message: {Message}", consumeResult.Message.Value);
-                        // Commit offset to skip invalid message
-                        _consumer.Commit(consumeResult);
-                        continue;
-                    }
-
-                    // Save to SQL Server (idempotent insert)
-                    await _dbContext.SaveTransactionAsync(transactionEvent);
-
-                    // Commit offset ONLY after successful SQL save
-                    // This ensures zero data loss - if SQL fails, Kafka will retry
-                    _consumer.Commit(consumeResult);
-
-                    _logger.LogInformation(
-                        "Successfully processed and committed transaction {TransactionId}",
-                        transactionEvent.Id);
+                    result = _consumer.Consume(stoppingToken);
                 }
-                catch (ConsumeException ex)
+                catch (ConsumeException exception)
                 {
-                    _logger.LogError(ex, "Error consuming from Kafka");
-                    // Don't commit offset - let Kafka retry
-                    await Task.Delay(1000, stoppingToken); // Brief delay before retry
+                    _logger.LogError(exception, "Could not consume a Kafka message.");
+                    await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+                    continue;
                 }
-                catch (Exception ex)
+
+                if (result is null || result.IsPartitionEOF)
                 {
-                    _logger.LogError(ex, "Unexpected error processing message");
-                    // Don't commit offset - let Kafka retry
-                    await Task.Delay(1000, stoppingToken); // Brief delay before retry
+                    continue;
                 }
+
+                await ProcessAndCommitAsync(result, stoppingToken);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            _logger.LogInformation("Reconciliation worker is shutting down");
+            _logger.LogInformation("Projector is shutting down.");
         }
         finally
         {
@@ -135,10 +78,97 @@ public class ReconciliationWorker : BackgroundService
         }
     }
 
-    public override void Dispose()
+    private async Task EnsureTopicExistsAsync(CancellationToken stoppingToken)
     {
-        _consumer?.Dispose();
-        base.Dispose();
+        using var adminClient = new AdminClientBuilder(new AdminClientConfig
+        {
+            BootstrapServers = _bootstrapServers
+        }).Build();
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await adminClient.CreateTopicsAsync(new[]
+                {
+                    new TopicSpecification
+                    {
+                        Name = _topic,
+                        NumPartitions = 3,
+                        ReplicationFactor = 1
+                    }
+                });
+                _logger.LogInformation("Created Kafka topic {Topic}.", _topic);
+                return;
+            }
+            catch (CreateTopicsException exception) when (
+                exception.Results.All(result => result.Error.Code == ErrorCode.TopicAlreadyExists))
+            {
+                return;
+            }
+            catch (KafkaException exception)
+            {
+                _logger.LogError(exception, "Could not ensure Kafka topic {Topic}; retrying.", _topic);
+                await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
+            }
+        }
+    }
+
+    private async Task ProcessAndCommitAsync(
+        ConsumeResult<string, string> result,
+        CancellationToken stoppingToken)
+    {
+        TransactionCreatedEvent transactionEvent;
+        try
+        {
+            transactionEvent = JsonSerializer.Deserialize<TransactionCreatedEvent>(
+                result.Message.Value,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                ?? throw new JsonException("The transaction event payload was empty.");
+        }
+        catch (JsonException exception)
+        {
+            _logger.LogError(
+                exception,
+                "Skipping malformed event at {TopicPartitionOffset}.",
+                result.TopicPartitionOffset);
+            _consumer.Commit(result);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(transactionEvent.Id)
+            || string.IsNullOrWhiteSpace(transactionEvent.FromAccount)
+            || string.IsNullOrWhiteSpace(transactionEvent.ToAccount)
+            || transactionEvent.FromAccount == transactionEvent.ToAccount
+            || transactionEvent.Amount <= 0
+            || decimal.Round(transactionEvent.Amount, 2) != transactionEvent.Amount)
+        {
+            _logger.LogError("Skipping invalid transaction event at {TopicPartitionOffset}.", result.TopicPartitionOffset);
+            _consumer.Commit(result);
+            return;
+        }
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await _ledgerStore.ApplyEventAsync(transactionEvent, stoppingToken);
+                _consumer.Commit(result);
+                _logger.LogDebug("Applied event {EventId} to the balance projection.", transactionEvent.Id);
+                return;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(
+                    exception,
+                    "Could not apply event {EventId}; the same offset will be retried.",
+                    transactionEvent.Id);
+                await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+            }
+        }
     }
 }
-

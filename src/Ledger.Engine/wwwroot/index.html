@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#edf2f8">
+  <title>Ledger — Operations</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="Ledger home">
+        <span class="brand-mark">L<span>.</span></span>
+        <span class="brand-name">ledger<span> / SYSTEM</span></span>
+      </a>
+      <div class="nav-label">WORKSPACE</div>
+      <a class="nav-item active" href="#overview"><span class="nav-icon">◫</span> Overview <span class="nav-indicator"></span></a>
+      <a class="nav-item" href="#accounts"><span class="nav-icon">◎</span> Accounts</a>
+      <a class="nav-item" href="#activity"><span class="nav-icon">⇄</span> Transactions</a>
+      <div class="sidebar-bottom">
+        <div class="stack-card">
+          <div class="stack-title"><span class="pulse"></span> SYSTEM STATUS</div>
+          <div class="stack-row"><span>API</span><strong id="api-status">Connecting</strong></div>
+          <div class="stack-row"><span>Database</span><strong id="db-status">SQL Server</strong></div>
+          <div class="stack-row"><span>Event bus</span><strong>Kafka</strong></div>
+        </div>
+        <div class="sidebar-foot">LOCAL DEVELOPMENT ENVIRONMENT<br><span>LEDGER ENGINE · v1.0</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="breadcrumb">Workspace <span>/</span> <b>Overview</b></div>
+        <div class="top-actions">
+          <span class="live"><i></i> LIVE</span>
+          <button class="icon-button" id="refresh-button" aria-label="Refresh data" title="Refresh">↻</button>
+          <div class="avatar">D</div>
+        </div>
+      </header>
+
+      <section class="content" id="overview">
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow">LEDGER OPERATIONS <span>—</span> LOCAL</div>
+            <h1>Good work starts<br>with a clear <em>balance.</em></h1>
+            <p class="subtitle">A live view of your accounts, transfers, and event pipeline.</p>
+          </div>
+          <button class="button button-primary" id="new-transfer-button"><span>＋</span> New transfer</button>
+        </div>
+
+        <div class="metric-grid">
+          <article class="metric-card primary-metric">
+            <div class="metric-top"><span>TOTAL BALANCE</span><span class="metric-icon">↗</span></div>
+            <div class="metric-value" id="total-balance">—</div>
+            <div class="metric-foot"><span class="status-dot"></span> Across <b id="account-count">—</b> active accounts</div>
+            <div class="sparkline" aria-hidden="true"><svg viewBox="0 0 240 42" preserveAspectRatio="none"><path d="M0 33 C18 30 20 24 36 28 S60 32 73 23 S97 27 109 18 S130 24 145 14 S165 19 177 9 S201 18 215 5 S230 10 240 2" /></svg></div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-top"><span>TRANSACTIONS</span><span class="metric-icon">↔</span></div>
+            <div class="metric-value" id="transaction-count">—</div>
+            <div class="metric-foot">Latest <b>50</b> shown below</div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-top"><span>OUTBOX QUEUE</span><span class="metric-icon">◷</span></div>
+            <div class="metric-value" id="outbox-count">—</div>
+            <div class="metric-foot">Committed events awaiting Kafka</div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-top"><span>PROJECTION LAG</span><span class="metric-icon">⌁</span></div>
+            <div class="metric-value" id="projection-lag">—</div>
+            <div class="metric-foot">Events not yet applied by worker</div>
+          </article>
+        </div>
+
+        <div class="section-grid">
+          <section class="panel accounts-panel" id="accounts">
+            <div class="panel-heading">
+              <div><div class="section-kicker">YOUR BOOKS</div><h2>Accounts <span id="account-pill">0</span></h2></div>
+              <button class="button button-secondary" id="new-account-button">＋ Add account</button>
+            </div>
+            <div class="account-list" id="account-list">
+              <div class="loading-row">Loading accounts…</div>
+            </div>
+          </section>
+
+          <section class="panel transfer-panel" id="transfer-panel">
+            <div class="panel-heading">
+              <div><div class="section-kicker">MOVE MONEY</div><h2>Quick transfer</h2></div>
+              <span class="secure-mark">⌑ &nbsp; ATOMIC</span>
+            </div>
+            <form id="transfer-form">
+              <label for="from-account">FROM ACCOUNT</label>
+              <div class="select-wrap"><select id="from-account" required><option value="">Select account</option></select><span>⌄</span></div>
+              <div class="transfer-arrow">↓</div>
+              <label for="to-account">TO ACCOUNT</label>
+              <div class="select-wrap"><select id="to-account" required><option value="">Select account</option></select><span>⌄</span></div>
+              <label for="amount">AMOUNT</label>
+              <div class="amount-input"><span>$</span><input id="amount" type="number" min="0.01" step="0.01" placeholder="0.00" required></div>
+              <button class="button button-primary submit-button" type="submit" id="submit-transfer">Submit transfer <span>→</span></button>
+              <div class="form-note">Transfers are recorded atomically and replay-safe.</div>
+            </form>
+          </section>
+        </div>
+
+        <section class="panel activity-panel" id="activity">
+          <div class="panel-heading">
+            <div><div class="section-kicker">AUDIT TRAIL</div><h2>Recent transactions</h2></div>
+            <span class="table-caption">Newest first · SQL ledger</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>TRANSACTION</th><th>FROM</th><th>TO</th><th>AMOUNT</th><th>STATUS</th><th>TIME</th></tr></thead>
+              <tbody id="transaction-list"><tr><td class="loading-row" colspan="6">Loading transactions…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+        <footer class="page-footer">
+          <span>LEDGER ENGINE</span>
+          <span>ACID WRITES <i>·</i> TRANSACTIONAL OUTBOX <i>·</i> AT-LEAST-ONCE EVENTS</span>
+          <span class="footer-credit">Made with <span class="footer-heart" role="img" aria-label="love">♥</span> by <strong>Kush Raval</strong> <i>·</i> &copy; 2026</span>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="account-dialog" class="dialog">
+    <form method="dialog" id="account-form">
+      <div class="dialog-kicker">NEW ACCOUNT</div>
+      <h2>Open an account</h2>
+      <p>New accounts start at a zero balance.</p>
+      <label for="account-id">ACCOUNT ID</label>
+      <input id="account-id" maxlength="100" placeholder="e.g. savings-01" required>
+      <div class="dialog-actions"><button class="button button-secondary" value="cancel">Cancel</button><button class="button button-primary" id="create-account" value="default">Create account</button></div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

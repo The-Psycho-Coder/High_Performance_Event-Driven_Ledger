@@ -4,7 +4,7 @@ using Ledger.Engine.Grpc;
 // Example gRPC client for testing the ledger system
 // This demonstrates how to interact with the Ledger.Engine service
 
-var channel = GrpcChannel.ForAddress("http://localhost:5000");
+using var channel = GrpcChannel.ForAddress("http://localhost:5001");
 var client = new LedgerPayment.LedgerPaymentClient(channel);
 
 // Example 1: Submit a transaction
@@ -52,6 +52,4 @@ var secondRequest = new TransactionRequest
 
 var secondResponse = await client.SubmitTransactionAsync(secondRequest);
 Console.WriteLine($"Second submission (idempotent): {secondResponse.Message}");
-
-await channel.ShutdownAsync();
 

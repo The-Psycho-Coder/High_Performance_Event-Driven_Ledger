@@ -1,8 +1,8 @@
 namespace Ledger.Core.Events;
 
 /// <summary>
-/// Event published to Kafka when a transaction is successfully processed in Redis.
-/// This event is consumed by the reconciliation worker to persist to SQL Server.
+/// Event published from the transactional outbox after a transfer commits.
+/// The projector applies it to the eventual-consistency balance read model.
 /// </summary>
 public class TransactionCreatedEvent
 {

@@ -1,62 +1,57 @@
-# PowerShell script for load testing the ledger system
-# This script sends multiple concurrent requests to test throughput
-
 param(
-    [int]$ConcurrentRequests = 100,
+    [int]$ConcurrentRequests = 25,
     [int]$TotalRequests = 1000,
     [string]$ServiceUrl = "http://localhost:5000"
 )
 
-Write-Host "Starting load test..."
-Write-Host "Concurrent Requests: $ConcurrentRequests"
-Write-Host "Total Requests: $TotalRequests"
-Write-Host "Service URL: $ServiceUrl"
+if ($ConcurrentRequests -lt 1 -or $TotalRequests -lt 1) {
+    throw "ConcurrentRequests and TotalRequests must both be positive."
+}
 
-$jobs = @()
+Write-Host "Submitting $TotalRequests one-cent transfers ($ConcurrentRequests concurrent requests)..."
+$jobs = New-Object System.Collections.Generic.List[System.Management.Automation.Job]
+$results = New-Object System.Collections.Generic.List[object]
 $startTime = Get-Date
 
 for ($i = 1; $i -le $TotalRequests; $i++) {
-    $job = Start-Job -ScriptBlock {
-        param($url, $requestNum)
-        
+    $jobs.Add((Start-Job -ScriptBlock {
+        param($url, $requestNumber)
         $body = @{
-            transaction_id = "tx-$requestNum-$(Get-Random)"
-            from_account = "account-$((Get-Random) % 10)"
-            to_account = "account-$((Get-Random) % 10 + 10)"
-            amount = (Get-Random -Minimum 1 -Maximum 1000) / 100.0
+            transactionId = "load-$requestNumber-$([guid]::NewGuid())"
+            fromAccount = "alice"
+            toAccount = "bob"
+            amount = 0.01
         } | ConvertTo-Json
-        
+
         try {
-            $response = Invoke-WebRequest -Uri "$url/SubmitTransaction" -Method POST -Body $body -ContentType "application/json" -UseBasicParsing
-            return @{ Success = $true; StatusCode = $response.StatusCode }
+            Invoke-RestMethod -Uri "$url/api/transfers" -Method Post `
+                -ContentType "application/json" -Body $body | Out-Null
+            [pscustomobject]@{ Success = $true; Error = $null }
         } catch {
-            return @{ Success = $false; Error = $_.Exception.Message }
+            [pscustomobject]@{ Success = $false; Error = $_.Exception.Message }
         }
-    } -ArgumentList $ServiceUrl, $i
-    
-    $jobs += $job
-    
-    # Limit concurrent jobs
+    } -ArgumentList $ServiceUrl, $i))
+
     if ($jobs.Count -ge $ConcurrentRequests) {
         $completed = $jobs | Wait-Job -Any
-        $jobs = $jobs | Where-Object { $_.Id -ne $completed.Id }
-        Receive-Job $completed
-        Remove-Job $completed
+        foreach ($result in (Receive-Job -Job $completed)) { $results.Add($result) }
+        Remove-Job -Job $completed
+        [void]$jobs.Remove($completed)
     }
 }
 
-# Wait for remaining jobs
-$results = $jobs | Wait-Job | Receive-Job
-$jobs | Remove-Job
+foreach ($job in $jobs) {
+    Wait-Job -Job $job | Out-Null
+    foreach ($result in (Receive-Job -Job $job)) { $results.Add($result) }
+    Remove-Job -Job $job
+}
 
-$endTime = Get-Date
-$duration = ($endTime - $startTime).TotalSeconds
-$successCount = ($results | Where-Object { $_.Success }).Count
-$failureCount = ($results | Where-Object { -not $_.Success }).Count
-
-Write-Host "`nLoad Test Results:"
-Write-Host "Total Time: $duration seconds"
-Write-Host "Successful Requests: $successCount"
-Write-Host "Failed Requests: $failureCount"
-Write-Host "Requests per Second: $([math]::Round($TotalRequests / $duration, 2))"
-
+$duration = ((Get-Date) - $startTime).TotalSeconds
+$successCount = @($results | Where-Object Success).Count
+$failureCount = $results.Count - $successCount
+Write-Host "`nCompleted in $([math]::Round($duration, 2)) seconds."
+Write-Host "Successful: $successCount | Failed: $failureCount | Throughput: $([math]::Round($successCount / $duration, 2)) requests/sec"
+if ($failureCount -gt 0) {
+    $results | Where-Object { -not $_.Success } | Select-Object -First 5 | ForEach-Object { Write-Host "  $($_.Error)" -ForegroundColor Red }
+    exit 1
+}
